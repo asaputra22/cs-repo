@@ -6,10 +6,12 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.nicehttp.JsonAsString
+import java.net.URLEncoder
 import java.security.MessageDigest
 
 class MovieBox : MainAPI() {
     override var mainUrl = "https://sflix.film"
+    private val playHost = "https://favmovie.xyz"
     private val apiBase = "https://h5-api.aoneroom.com"
 
     override var name = "MovieBox"
@@ -18,97 +20,65 @@ class MovieBox : MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Anime)
 
-    private var bearerToken: String? = null
+    private var cachedToken: String? = null
 
-    // "rank:<id>" = a curated ranking list from the site's home page.
-    // "filter:<tabId>|<country>|<genre>|<sort>|<year>|<subjectTypes>" = the site's category filter
-    // (tabId 2 = movies, 5 = series). "Latest" sorts by release date; "Drama"/"Anime" genres keep
-    // out the short clips that otherwise flood the newest items. Year "now" = the current year.
     override val mainPage = mainPageOf(
-        "rank:872031290915189720" to "Trending",
+        "rank:4123278689004061520" to "Trending Movies",
+        "rank:6766346312503248424" to "Trending Drama",
         "rank:4019055174353407000" to "Baru Ditambahkan",
+        "rank:4380734070238626200" to "K-Drama: New Release",
+        "rank:6528093688173053896" to "Trending Film Indonesia",
+        "rank:8617025562613270856" to "Into Animeverse",
         "filter:5|Korea|Drama|Latest|All|2" to "Drakor Terbaru",
         "filter:5|China|Drama|Latest|All|2" to "Drachin Terbaru",
         "filter:5|Indonesia|Drama|Latest|All|2" to "Series Indonesia Terbaru",
-        "filter:5|United States|Drama|Latest|All|1,2" to "Western Terbaru",
-        "filter:5|All|Anime|Latest|All|1,2" to "Anime Terbaru",
-        "filter:2|All|All|Hottest|now|1" to "Film Populer Tahun Ini",
-        "filter:2|Indonesia|All|Hottest|All|1" to "Film Indonesia",
-        "rank:4380734070238626200" to "K-Drama: New Release",
-        "rank:5283462032510044280" to "Trending Drama Indonesia",
-        "rank:6528093688173053896" to "Trending Film Indonesia",
-        "rank:1164329479448281992" to "Thai Drama",
-        "rank:4133256925603588432" to "Japanese Drama",
-        "rank:8617025562613270856" to "Animeverse",
-        "rank:5549742004948601072" to "Dubbing Indonesia",
-        "rank:5848753831881965888" to "Horor Indonesia",
+        "filter:2|Indonesia|All|Hottest|All|1" to "Film Indonesia"
     )
 
-    private val baseHeaders = mapOf(
-        "Accept" to "application/json",
+    private val defaultHeaders = mapOf(
+        "Accept" to "application/json, text/plain, */*",
         "User-Agent" to USER_AGENT,
-        "X-Client-Info" to "{\"timezone\":\"Asia/Jakarta\"}"
+        "X-Client-Info" to """{"timezone":"Asia/Jakarta"}""",
+        "X-Request-Lang" to "id"
     )
 
-    private fun clientTimeToken(): String {
-        val ts = (System.currentTimeMillis() / 1000).toInt()
+    private fun clientToken(): String {
+        val ts = (System.currentTimeMillis() / 1000L).toInt()
         val rev = ts.toString().reversed()
-        val md5 = MessageDigest.getInstance("MD5").digest(rev.toByteArray())
+        val md5 = MessageDigest.getInstance("MD5")
+            .digest(rev.toByteArray())
             .joinToString("") { "%02x".format(it) }
         return "$ts,$md5"
     }
 
-    private suspend fun apiGet(path: String): String {
-        return app.get("$apiBase$path", headers = baseHeaders).text
+    private suspend fun ensureToken(): String {
+        cachedToken?.takeIf { it.isNotBlank() }?.let { return it }
+        val headers = defaultHeaders + mapOf(
+            "X-Client-Token" to clientToken(),
+            "Referer" to "$mainUrl/",
+            "Origin" to mainUrl
+        )
+        val resp = app.get("$apiBase/wefeed-h5api-bff/home?host=sflix.film", headers = headers)
+        val token = resp.headers["x-user"]
+            ?.let { tryParseJson<Map<String, Any?>>(it)?.get("token")?.toString() }
+            .orEmpty()
+        if (token.isNotBlank()) cachedToken = token
+        return token
     }
 
-    private suspend fun apiPost(path: String, data: String): String {
-        val headers = baseHeaders + mapOf(
-            "Content-Type" to "application/json",
-            "Authorization" to "",
-            "X-Request-Lang" to "en",
-            "X-Client-Token" to clientTimeToken()
-        )
-        return app.post("$apiBase$path", json = JsonAsString(data), headers = headers, referer = "$mainUrl/").text ?: ""
-    }
-
-    private suspend fun getBearerToken(): String {
-        bearerToken?.let { return it }
-        val headers = baseHeaders + mapOf(
-            "Authorization" to "",
-            "X-Request-Lang" to "en",
-            "X-Client-Token" to clientTimeToken()
-        )
-        val resp = app.get("$apiBase/wefeed-h5api-bff/home?host=sflix.film", headers = headers, referer = "$mainUrl/")
-        val xUser = resp.headers["x-user"] ?: ""
-        val token = tryParseJson<Map<String, Any?>>(xUser)?.get("token")?.toString()
-        if (!token.isNullOrBlank()) {
-            bearerToken = token
+    private fun apiHeaders(referer: String = "$mainUrl/", includeAuth: Boolean = true): Map<String, String> {
+        val map = linkedMapOf<String, String>()
+        map.putAll(defaultHeaders)
+        map["X-Client-Token"] = clientToken()
+        map["Referer"] = referer
+        map["Origin"] = referer.substringBefore("/", referer).let {
+            if (it.startsWith("http")) it else mainUrl
         }
-        return bearerToken ?: ""
-    }
-
-    private suspend fun apiGetWithToken(path: String): String {
-        val headers = baseHeaders + mapOf(
-            "Authorization" to "",
-            "X-Request-Lang" to "en",
-            "X-Client-Token" to clientTimeToken()
-        )
-        return app.get("$apiBase$path", headers = headers, referer = "$mainUrl/").text
-    }
-
-    private suspend fun tokenGet(path: String): String {
-        return app.get("$mainUrl$path", headers = baseHeaders).text
-    }
-
-    private fun detailPathFromUrl(url: String): String {
-        return url.substringBefore("?").substringAfterLast("/")
-    }
-
-    private fun toTvType(subjectType: Int?): TvType = when (subjectType) {
-        2 -> TvType.Anime
-        3 -> TvType.TvSeries
-        else -> TvType.Movie
+        val tok = cachedToken
+        if (includeAuth && !tok.isNullOrBlank()) {
+            map["Authorization"] = "Bearer $tok"
+        }
+        return map
     }
 
     private fun toInt(v: Any?): Int? = when (v) {
@@ -120,182 +90,241 @@ class MovieBox : MainAPI() {
         else -> null
     }
 
-    private fun toSubjectList(raw: String): List<Map<String, Any?>> {
+    private fun mapTvType(subjectType: Int?): TvType = when (subjectType) {
+        2 -> TvType.Anime
+        3 -> TvType.TvSeries
+        else -> TvType.Movie
+    }
+
+    private fun extractSubjects(raw: String): List<Map<String, Any?>> {
         val root = tryParseJson<Map<String, Any?>>(raw) ?: return emptyList()
         val data = root["data"] as? Map<*, *> ?: return emptyList()
         val list = (data["subjectList"] ?: data["items"]) as? List<*> ?: return emptyList()
         return list.mapNotNull { it as? Map<String, Any?> }
     }
 
-    private fun toSearchResponseFromSubject(s: Map<String, Any?>): SearchResponse? {
-        val path = s["detailPath"]?.toString()?.ifBlank { null } ?: return null
-        val title = s["title"]?.toString()?.ifBlank { null } ?: return null
-        val subjectType = toInt(s["subjectType"])
-        val tvType = toTvType(subjectType)
+    private fun buildDetailUrl(
+        detailPath: String,
+        subjectId: String,
+        tvType: TvType,
+        se: Int = 0,
+        ep: Int = 0
+    ): String {
+        val typePath = if (tvType == TvType.Movie) "%2Fmovie%2Fdetail" else "%2Fseries%2Fdetail"
+        val base = "$mainUrl/id/detail/$detailPath?id=$subjectId&scene=&page_from=home&type=$typePath"
+        return if (se > 0 || ep > 0) "$base&se=$se&ep=$ep" else base
+    }
+
+    private fun buildPlayPageUrl(
+        detailPath: String,
+        subjectId: String,
+        tvType: TvType,
+        se: Int = 0,
+        ep: Int = 0
+    ): String {
+        val kind = if (tvType == TvType.Movie) "movies" else "series"
+        val typeParam = if (tvType == TvType.Movie) "/movie/detail" else "/series/detail"
+        val encodedType = URLEncoder.encode(typeParam, "UTF-8")
+        return if (se > 0 || ep > 0) {
+            "$playHost/spa/videoPlayPage/$kind/$detailPath?id=$subjectId&type=$encodedType&detailSe=$se&detailEp=$ep&lang=id"
+        } else {
+            "$playHost/spa/videoPlayPage/$kind/$detailPath?id=$subjectId&type=$encodedType&lang=id"
+        }
+    }
+
+    private fun toSearchItem(s: Map<String, Any?>): SearchResponse? {
+        val detailPath = s["detailPath"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
+        val title = s["title"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
+        val subjectId = s["subjectId"]?.toString().orEmpty()
+        val tvType = mapTvType(toInt(s["subjectType"]))
         val cover = (s["cover"] as? Map<*, *>)?.get("url")?.toString()
-        val imdbRating = s["imdbRatingValue"]?.toString()?.toDoubleOrNull()
+        val rating = s["imdbRatingValue"]?.toString()?.toDoubleOrNull()
+        val url = buildDetailUrl(detailPath, subjectId, tvType)
 
         return when (tvType) {
-            TvType.TvSeries -> newTvSeriesSearchResponse(title, "$mainUrl/id/detail/$path", TvType.TvSeries) {
-                this.posterUrl = cover
-                this.score = Score.from10(imdbRating)
+            TvType.TvSeries -> newTvSeriesSearchResponse(title, url, TvType.TvSeries) {
+                posterUrl = cover
+                score = Score.from10(rating)
             }
-            TvType.Anime -> newAnimeSearchResponse(title, "$mainUrl/id/detail/$path", TvType.Anime) {
-                this.posterUrl = cover
-                this.score = Score.from10(imdbRating)
+            TvType.Anime -> newAnimeSearchResponse(title, url, TvType.Anime) {
+                posterUrl = cover
+                score = Score.from10(rating)
             }
-            else -> newMovieSearchResponse(title, "$mainUrl/id/detail/$path", TvType.Movie) {
-                this.posterUrl = cover
-                this.score = Score.from10(imdbRating)
+            else -> newMovieSearchResponse(title, url, TvType.Movie) {
+                posterUrl = cover
+                score = Score.from10(rating)
             }
         }
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        ensureToken()
         val subjects = if (request.data.startsWith("filter:")) {
-            val f = request.data.removePrefix("filter:").split("|")
-            val (tabId, country, genre, sort, yearRaw) = f
-            val types = f.getOrElse(5) { "1,2" }
-            val year = if (yearRaw == "now") java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString() else yearRaw
-            val allowed = types.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
+            val parts = request.data.removePrefix("filter:").split("|")
+            val tabId = parts.getOrElse(0) { "2" }
+            val country = parts.getOrElse(1) { "All" }
+            val genre = parts.getOrElse(2) { "All" }
+            val sort = parts.getOrElse(3) { "Hottest" }
+            val yearRaw = parts.getOrElse(4) { "All" }
+            val allowed = parts.getOrElse(5) { "1,2" }
+                .split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+                .toSet()
+            val year = if (yearRaw == "now") {
+                java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString()
+            } else {
+                yearRaw
+            }
             val body = """{"tabId":$tabId,"classify":"All","country":"$country","genre":"$genre","sort":"$sort","year":"$year","page":$page,"perPage":24}"""
-            toSubjectList(apiPost("/wefeed-h5api-bff/subject/filter", body))
-                .filter { toInt(it["subjectType"]) in allowed }
+            val raw = app.post(
+                "$apiBase/wefeed-h5api-bff/subject/filter",
+                json = JsonAsString(body),
+                headers = apiHeaders() + mapOf("Content-Type" to "application/json")
+            ).text
+            extractSubjects(raw).filter { toInt(it["subjectType"]) in allowed }
         } else {
-            val rankingId = request.data.removePrefix("rank:")
-            toSubjectList(apiGetWithToken("/wefeed-h5api-bff/ranking-list/content?id=$rankingId&page=$page&perPage=12"))
+            val rankId = request.data.removePrefix("rank:")
+            val raw = app.get(
+                "$apiBase/wefeed-h5api-bff/ranking-list/content?id=$rankId&page=$page&perPage=12",
+                headers = apiHeaders()
+            ).text
+            extractSubjects(raw)
         }
-        val items = subjects
-            .mapNotNull { toSearchResponseFromSubject(it) }
-            .distinctBy { it.url }
 
+        val items = subjects.mapNotNull(::toSearchItem).distinctBy { it.url }
         return newHomePageResponse(request.name, items)
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val token = getBearerToken()
+        val token = ensureToken()
         if (token.isNotBlank()) {
-            val headers = baseHeaders + mapOf(
-                "Content-Type" to "application/json",
-                "Authorization" to "Bearer $token",
-                "X-Request-Lang" to "en"
-            )
-            val allItems = mutableListOf<Map<String, Any?>>()
+            val collected = mutableListOf<Map<String, Any?>>()
             var page = 1
-            val maxPages = 10
-            var hasMore = true
-
-            while (page <= maxPages && hasMore) {
-                val body = """{"keyword":"$query","page":$page,"perPage":28,"subjectType":0}"""
-                val raw = app.post("$apiBase/wefeed-h5api-bff/subject/search", json = JsonAsString(body), headers = headers, referer = "$mainUrl/").text ?: ""
-                val root = tryParseJson<Map<String, Any?>>(raw)
-                val data = root?.get("data") as? Map<*, *> ?: break
-                val pager = data["pager"] as? Map<*, *>
-                hasMore = pager?.get("hasMore") as? Boolean ?: false
-                val items = data["items"] as? List<*> ?: emptyList<Any>()
+            while (page <= 5) {
+                val body = """{"keyword":"$query","page":$page,"perPage":24,"subjectType":0}"""
+                val raw = app.post(
+                    "$apiBase/wefeed-h5api-bff/subject/search",
+                    json = JsonAsString(body),
+                    headers = apiHeaders() + mapOf("Content-Type" to "application/json")
+                ).text
+                val root = tryParseJson<Map<String, Any?>>(raw) ?: break
+                val data = root["data"] as? Map<*, *> ?: break
+                val items = (data["items"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> }.orEmpty()
                 if (items.isEmpty()) break
-                allItems.addAll(items.mapNotNull { it as? Map<String, Any?> })
+                collected.addAll(items)
+                val hasMore = (data["pager"] as? Map<*, *>)?.get("hasMore") as? Boolean ?: false
+                if (!hasMore) break
                 page++
             }
-
-            if (allItems.isNotEmpty()) {
-                return allItems
-                    .distinctBy { it["detailPath"]?.toString() }
-                    .filter { it["detailPath"]?.toString()?.isNotBlank() == true }
-                    .mapNotNull { toSearchResponseFromSubject(it) }
+            if (collected.isNotEmpty()) {
+                return collected.distinctBy { it["detailPath"]?.toString() }.mapNotNull(::toSearchItem)
             }
         }
-
-        val pools = mainPage.filter { it.data.startsWith("rank:") }.flatMap { page ->
-            val r = apiGetWithToken("/wefeed-h5api-bff/ranking-list/content?id=${page.data.removePrefix("rank:")}&page=1&perPage=20")
-            toSubjectList(r)
-        }
-
-        return pools
-            .distinctBy { it["detailPath"]?.toString() }
-            .filter { (it["title"]?.toString() ?: "").contains(query, ignoreCase = true) }
-            .mapNotNull { toSearchResponseFromSubject(it) }
+        return emptyList()
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val detailPath = detailPathFromUrl(url)
-        val raw = apiGetWithToken("/wefeed-h5api-bff/detail?detailPath=$detailPath")
+        ensureToken()
+        val detailPath = url.substringBefore("?").substringAfterLast("/")
+        val idFromUrl = Regex("""[?&]id=([^&]+)""").find(url)?.groupValues?.getOrNull(1).orEmpty()
 
-        val root = tryParseJson<Map<String, Any?>>(raw) ?: throw ErrorLoadingException("Invalid detail response")
-        val data = root["data"] as? Map<*, *> ?: throw ErrorLoadingException("Missing data")
-        val subject = data["subject"] as? Map<*, *> ?: throw ErrorLoadingException("Missing subject")
-        val resource = data["resource"] as? Map<*, *>
+        val raw = app.get(
+            "$apiBase/wefeed-h5api-bff/detail?detailPath=$detailPath",
+            headers = apiHeaders(referer = url)
+        ).text
+        val root = tryParseJson<Map<String, Any?>>(raw)
+        val data = root?.get("data") as? Map<*, *>
+        val subject = data?.get("subject") as? Map<*, *>
 
-        val title = subject["title"]?.toString() ?: throw ErrorLoadingException("Title not found")
-        val subjectId = subject["subjectId"]?.toString().orEmpty()
-        val tvType = toTvType(toInt(subject["subjectType"]))
-        val imdbRating = subject["imdbRatingValue"]?.toString()?.toDoubleOrNull()
-        val plot = subject["description"]?.toString()
-        val poster = (subject["cover"] as? Map<*, *>)?.get("url")?.toString()
-        val tags = subject["genre"]?.toString()?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
-        val year = subject["releaseDate"]?.toString()?.take(4)?.toIntOrNull()
-        val dubs = (subject["dubs"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
-
-        val seasons = (resource?.get("seasons") as? List<*>)
-            ?.mapNotNull { it as? Map<*, *> }
+        val title = subject?.get("title")?.toString()?.takeIf { it.isNotBlank() }
+            ?: detailPath.replace("-", " ")
+        val subjectId = subject?.get("subjectId")?.toString()?.takeIf { it.isNotBlank() } ?: idFromUrl
+        val tvType = mapTvType(toInt(subject?.get("subjectType")))
+        val poster = (subject?.get("cover") as? Map<*, *>)?.get("url")?.toString()
+        val plot = subject?.get("description")?.toString()
+        val year = subject?.get("releaseDate")?.toString()?.take(4)?.toIntOrNull()
+        val rating = subject?.get("imdbRatingValue")?.toString()?.toDoubleOrNull()
+        val tags = subject?.get("genre")?.toString()
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
             .orEmpty()
 
-        val isSeriesLike = seasons.isNotEmpty() && (toInt(seasons.first()["maxEp"]) ?: 0) > 1
+        val resource = data?.get("resource") as? Map<*, *>
+        val seasons = (resource?.get("seasons") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+        val isSeries = seasons.isNotEmpty() && (toInt(seasons.first()["maxEp"]) ?: 0) > 1
 
-        if (isSeriesLike) {
+        if (isSeries) {
             val episodes = mutableListOf<Episode>()
-
-            val primaryDubs = dubs.filter { it["type"] as? Int == 5 || it["type"] as? Int == 0 }
-            val primaryDub = primaryDubs.firstOrNull()
-            val dubSubjectId = primaryDub?.get("subjectId")?.toString() ?: subjectId
-
             seasons.forEach { s ->
-                val seasonNo = toInt(s["se"]) ?: return@forEach
+                val se = toInt(s["se"]) ?: return@forEach
                 val allEp = s["allEp"]?.toString()
-                val eps = if (!allEp.isNullOrBlank()) {
-                    allEp.split(',').mapNotNull { it.trim().toIntOrNull() }
+                val epList = if (!allEp.isNullOrBlank()) {
+                    allEp.split(",").mapNotNull { it.trim().toIntOrNull() }
                 } else {
-                    val max = toInt(s["maxEp"]) ?: 0
-                    (1..max).toList()
+                    (1..(toInt(s["maxEp"]) ?: 0)).toList()
                 }
-
-                eps.forEach { ep ->
-                    episodes.add(newEpisode("$mainUrl/id/detail/$detailPath?id=$dubSubjectId&se=$seasonNo&ep=$ep&type=/series/detail&lang=id") {
-                        this.season = seasonNo
-                        this.episode = ep
-                        this.name = "Episode $ep"
-                    })
+                epList.forEach { ep ->
+                    episodes.add(
+                        newEpisode(buildPlayPageUrl(detailPath, subjectId, tvType, se, ep)) {
+                            season = se
+                            episode = ep
+                            name = "Episode $ep"
+                        }
+                    )
                 }
             }
-
             return newTvSeriesLoadResponse(title, url, tvType, episodes) {
-                this.posterUrl = poster
+                posterUrl = poster
                 this.plot = plot
                 this.tags = tags
                 this.year = year
-                this.score = Score.from10(imdbRating)
+                score = Score.from10(rating)
             }
         }
 
         val firstSeason = seasons.firstOrNull()
         val defaultSe = toInt(firstSeason?.get("se")) ?: 0
         val defaultEp = if ((toInt(firstSeason?.get("maxEp")) ?: 0) >= 1) 1 else 0
+        val playDataUrl = buildPlayPageUrl(detailPath, subjectId, tvType, defaultSe, defaultEp)
 
-        return newMovieLoadResponse(title, url, tvType, "https://favmovie.xyz/spa/videoPlayPage/movies/$detailPath?id=$subjectId&type=/movie/detail&detailSe=$defaultSe&detailEp=$defaultEp&lang=id") {
-            this.posterUrl = poster
+        return newMovieLoadResponse(title, url, tvType, playDataUrl) {
+            posterUrl = poster
             this.plot = plot
             this.tags = tags
             this.year = year
-            this.score = Score.from10(imdbRating)
+            score = Score.from10(rating)
         }
     }
 
-    private fun isPromoOrAdUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.contains("/other/") ||
-            lower.contains("promo") ||
-            lower.contains("ad_") ||
-            lower.contains("/ads/")
+    private fun isAdOrPromo(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("/other/") || u.contains("/ads/") || u.contains("promo")
+    }
+
+    private fun qualityFrom(resolution: String?, url: String): Int {
+        val src = "${resolution.orEmpty()} $url"
+        return when {
+            src.contains("1080", true) -> Qualities.P1080.value
+            src.contains("720", true) -> Qualities.P720.value
+            src.contains("480", true) -> Qualities.P480.value
+            src.contains("360", true) -> Qualities.P360.value
+            else -> Qualities.Unknown.value
+        }
+    }
+
+    private fun collectStreamUrls(node: Any?, out: MutableList<Pair<String, String?>>) {
+        when (node) {
+            is Map<*, *> -> {
+                val res = node["resolutions"]?.toString() ?: node["resolution"]?.toString()
+                val directUrl = (node["url"] ?: node["streamUrl"] ?: node["playUrl"])?.toString()
+                if (!directUrl.isNullOrBlank() && directUrl.startsWith("http")) {
+                    out.add(directUrl to res)
+                }
+                node.values.forEach { collectStreamUrls(it, out) }
+            }
+            is List<*> -> node.forEach { collectStreamUrls(it, out) }
+        }
     }
 
     override suspend fun loadLinks(
@@ -304,145 +333,92 @@ class MovieBox : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val detailPath = detailPathFromUrl(data)
-        val sid = Regex("[?&](sid|id)=([^&]+)").find(data)?.groupValues?.getOrNull(2)
-        var se = Regex("""[?&](?:se|detailSe)=(\d+)""").find(data)?.groupValues?.getOrNull(1) ?: "0"
-        var ep = Regex("""[?&](?:ep|detailEp)=(\d+)""").find(data)?.groupValues?.getOrNull(1) ?: "0"
+        ensureToken()
+        val detailPath = data.substringBefore("?").substringAfterLast("/")
+        val subjectId = Regex("""[?&]id=([^&]+)""").find(data)?.groupValues?.getOrNull(1).orEmpty()
+        val se = Regex("""[?&]detailSe=(\d+)""").find(data)?.groupValues?.getOrNull(1) ?: "0"
+        val ep = Regex("""[?&]detailEp=(\d+)""").find(data)?.groupValues?.getOrNull(1) ?: "0"
 
-        val detRaw = apiGetWithToken("/wefeed-h5api-bff/detail?detailPath=$detailPath")
-        val detRoot = tryParseJson<Map<String, Any?>>(detRaw)
-        val detData = detRoot?.get("data") as? Map<*, *>
-        val detSubject = detData?.get("subject") as? Map<*, *>
-        val detResource = detData?.get("resource") as? Map<*, *>
-
-        val subjectId = if (!sid.isNullOrBlank()) sid else detSubject?.get("subjectId")?.toString().orEmpty()
-        if (subjectId.isBlank()) return false
-
-        if (se == "0" && ep == "0") {
-            val rSeasons = (detResource?.get("seasons") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
-            val firstS = rSeasons.firstOrNull()
-            if (firstS != null && (toInt(firstS["se"]) ?: 0) >= 1) {
-                se = (toInt(firstS["se"]) ?: 1).toString()
-                ep = if ((toInt(firstS["maxEp"]) ?: 0) >= 1) "1" else "0"
-            }
+        val playPageUrl = if (data.startsWith("$playHost/")) {
+            data
+        } else {
+            val isMovie = data.contains("movie", true)
+            buildPlayPageUrl(
+                detailPath = detailPath,
+                subjectId = subjectId,
+                tvType = if (isMovie) TvType.Movie else TvType.TvSeries,
+                se = se.toIntOrNull() ?: 0,
+                ep = ep.toIntOrNull() ?: 0
+            )
         }
 
-        val dubs = (detSubject?.get("dubs") as? List<*>)
-            ?.mapNotNull { it as? Map<*, *> }
-            .orEmpty()
+        val candidates = mutableListOf<Pair<String, String?>>()
+        val seen = mutableSetOf<String>()
 
-        val allDubs = dubs.ifEmpty {
-            listOf(mapOf<String, Any?>("subjectId" to subjectId, "lanName" to "Original"))
-        }
+        // 1. Coba ambil stream langsung dari halaman SPA favmovie.xyz jika tersedia
+        val spaHtml = app.get(
+            playPageUrl,
+            headers = mapOf(
+                "User-Agent" to USER_AGENT,
+                "Referer" to "$mainUrl/",
+                "Accept-Language" to "id-ID,id;q=0.9,en;q=0.8"
+            )
+        ).text
 
-        val token = bearerToken ?: getBearerToken()
-        val seenUrls = mutableSetOf<String>()
-        var found = false
-
-        val endpoints = listOf(
-            "/wefeed-h5-bff/web/subject/play",
-            "/wefeed-h5api-bff/subject/play"
-        )
-
-        for (dub in allDubs) {
-            val dubId = dub["subjectId"]?.toString() ?: continue
-            val dubName = dub["lanName"]?.toString() ?: "Unknown"
-
-            val tryConfigs = mutableListOf(Pair(se, ep))
-            if (se == "0" && ep == "0") {
-                tryConfigs.add(Pair("1", "1"))
-            } else {
-                tryConfigs.add(Pair("0", "0"))
+        Regex("""https?://[^\s"'<>\\]+(?:\.m3u8|\.mp4)[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
+            .findAll(spaHtml)
+            .forEach { m ->
+                val u = m.value.replace("\\u002F", "/")
+                if (!isAdOrPromo(u) && seen.add(u)) {
+                    candidates.add(u to null)
+                }
             }
 
-            for ((curSe, curEp) in tryConfigs) {
-                val refererUrl = "https://favmovie.xyz/"
-                val headers = buildMap {
-                    put("Accept", "application/json")
-                    put("User-Agent", USER_AGENT)
-                    put("X-Client-Info", "{\"timezone\":\"Asia/Jakarta\"}")
-                    put("X-Client-Token", clientTimeToken())
-                    put("X-Request-Lang", "en")
-                    put("Referer", refererUrl)
-                    put("Origin", "https://favmovie.xyz")
-                    if (token.isNotBlank()) {
-                        put("Authorization", "Bearer $token")
+        // 2. Coba endpoint BFF play jika tersedia
+        val effectiveSubjectId = if (subjectId.isNotBlank()) {
+            subjectId
+        } else {
+            val detRaw = app.get(
+                "$apiBase/wefeed-h5api-bff/detail?detailPath=$detailPath",
+                headers = apiHeaders(referer = playPageUrl)
+            ).text
+            val detSubject = (tryParseJson<Map<String, Any?>>(detRaw)?.get("data") as? Map<*, *>)
+                ?.get("subject") as? Map<*, *>
+            detSubject?.get("subjectId")?.toString().orEmpty()
+        }
+
+        if (effectiveSubjectId.isNotBlank()) {
+            val paths = listOf(
+                "$apiBase/wefeed-h5-bff/web/subject/play?subjectId=$effectiveSubjectId&se=$se&ep=$ep&detailPath=$detailPath",
+                "$apiBase/wefeed-h5api-bff/subject/play?subjectId=$effectiveSubjectId&se=$se&ep=$ep&detailPath=$detailPath"
+            )
+            for (endpoint in paths) {
+                val raw = app.get(endpoint, headers = apiHeaders(referer = playPageUrl)).text
+                val root = tryParseJson<Map<String, Any?>>(raw) ?: continue
+                val dataMap = root["data"] as? Map<*, *> ?: continue
+                val foundPairs = mutableListOf<Pair<String, String?>>()
+                collectStreamUrls(dataMap["streams"], foundPairs)
+                collectStreamUrls(dataMap["hls"], foundPairs)
+                collectStreamUrls(dataMap["dash"], foundPairs)
+                foundPairs.forEach { (u, res) ->
+                    if (!isAdOrPromo(u) && seen.add(u)) {
+                        candidates.add(u to res)
                     }
                 }
-
-                val spaReferer = if (curSe == "0" && curEp == "0") {
-                    "https://favmovie.xyz/spa/videoPlayPage/movies/$detailPath?id=$dubId&type=/movie/detail&lang=id"
-                } else {
-                    "https://favmovie.xyz/spa/videoPlayPage/movies/$detailPath?id=$dubId&type=/movie/detail&detailSe=$curSe&detailEp=$curEp&lang=id"
-                }
-                val playHeaders = headers + mapOf(
-                    "Referer" to spaReferer,
-                    "Origin" to "https://favmovie.xyz"
-                )
-                for (endpoint in endpoints) {
-                    val playRaw = app.get(
-                        "$apiBase$endpoint?subjectId=$dubId&se=$curSe&ep=$curEp&detailPath=$detailPath&streamSignType=0",
-                        headers = playHeaders
-                    ).text
-
-                    val playRoot = tryParseJson<Map<String, Any?>>(playRaw) ?: continue
-                    val playData = playRoot["data"] as? Map<*, *> ?: continue
-                    val hasResource = playData["hasResource"] as? Boolean ?: false
-                    if (!hasResource) continue
-
-                    val streams = (playData["streams"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
-                    val hls = (playData["hls"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
-                    val dash = (playData["dash"] as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
-                    val candidates = (streams + hls + dash)
-                        .filter { item ->
-                            val u = item["url"]?.toString()?.trim().orEmpty()
-                            u.startsWith("http") && !isPromoOrAdUrl(u) && seenUrls.add(u)
-                        }
-
-                    if (candidates.isEmpty()) continue
-
-                    candidates.forEach { item ->
-                        val u = item["url"]?.toString() ?: return@forEach
-                        val res = item["resolutions"]?.toString()
-                        val streamId = item["id"]?.toString()?.takeIf { it.isNotBlank() }
-                        val label = if (dubs.isNotEmpty()) "$dubName ${res ?: "Auto"}" else "${res ?: "Auto"}"
-
-                        val q = when {
-                            (res ?: "").contains("1080") || u.contains("1080", true) -> Qualities.P1080.value
-                            (res ?: "").contains("720") || u.contains("720", true) -> Qualities.P720.value
-                            (res ?: "").contains("480") || u.contains("480", true) -> Qualities.P480.value
-                            (res ?: "").contains("360") || u.contains("360", true) -> Qualities.P360.value
-                            else -> Qualities.Unknown.value
-                        }
-
-                        callback(newExtractorLink(name, label, u) {
-                            this.quality = q
-                            this.referer = spaReferer
-                        })
-                        found = true
-
-                        if (streamId != null) {
-                            val capRaw = app.get(
-                                "$apiBase/wefeed-h5-bff/web/subject/caption?format=MP4&id=$streamId&subjectId=$dubId&detailPath=$detailPath",
-                                headers = headers
-                            ).text
-                            val capRoot = tryParseJson<Map<String, Any?>>(capRaw)
-                            val capData = capRoot?.get("data") as? Map<*, *>
-                            val captions = capData?.get("captions") as? List<*>
-                            captions?.forEach { cap ->
-                                val capMap = cap as? Map<*, *> ?: return@forEach
-                                val capUrl = capMap["url"]?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
-                                val capLang = capMap["lanName"]?.toString() ?: capMap["lan"]?.toString() ?: "Unknown"
-                                subtitleCallback(SubtitleFile(capLang, capUrl))
-                            }
-                        }
-                    }
-                }
-
-                if (found) break
             }
         }
 
-        return found
+        if (candidates.isEmpty()) return false
+
+        candidates.forEach { (u, res) ->
+            callback(
+                newExtractorLink(name, "$name ${res ?: "HD"}", u) {
+                    quality = qualityFrom(res, u)
+                    referer = playPageUrl
+                }
+            )
+        }
+
+        return true
     }
 }
