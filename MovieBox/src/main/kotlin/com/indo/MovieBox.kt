@@ -9,7 +9,7 @@ import com.lagradost.nicehttp.JsonAsString
 import java.security.MessageDigest
 
 class MovieBox : MainAPI() {
-    override var mainUrl = "https://themoviebox.org"
+    override var mainUrl = "https://sflix.film"
     private val apiBase = "https://h5-api.aoneroom.com"
 
     override var name = "MovieBox"
@@ -79,7 +79,7 @@ class MovieBox : MainAPI() {
             "X-Request-Lang" to "en",
             "X-Client-Token" to clientTimeToken()
         )
-        val resp = app.get("$apiBase/wefeed-h5api-bff/home?host=themoviebox.org", headers = headers, referer = "$mainUrl/")
+        val resp = app.get("$apiBase/wefeed-h5api-bff/home?host=sflix.film", headers = headers, referer = "$mainUrl/")
         val xUser = resp.headers["x-user"] ?: ""
         val token = tryParseJson<Map<String, Any?>>(xUser)?.get("token")?.toString()
         if (!token.isNullOrBlank()) {
@@ -136,15 +136,15 @@ class MovieBox : MainAPI() {
         val imdbRating = s["imdbRatingValue"]?.toString()?.toDoubleOrNull()
 
         return when (tvType) {
-            TvType.TvSeries -> newTvSeriesSearchResponse(title, "$mainUrl/moviesDetail/$path", TvType.TvSeries) {
+            TvType.TvSeries -> newTvSeriesSearchResponse(title, "$mainUrl/id/detail/$path", TvType.TvSeries) {
                 this.posterUrl = cover
                 this.score = Score.from10(imdbRating)
             }
-            TvType.Anime -> newAnimeSearchResponse(title, "$mainUrl/moviesDetail/$path", TvType.Anime) {
+            TvType.Anime -> newAnimeSearchResponse(title, "$mainUrl/id/detail/$path", TvType.Anime) {
                 this.posterUrl = cover
                 this.score = Score.from10(imdbRating)
             }
-            else -> newMovieSearchResponse(title, "$mainUrl/moviesDetail/$path", TvType.Movie) {
+            else -> newMovieSearchResponse(title, "$mainUrl/id/detail/$path", TvType.Movie) {
                 this.posterUrl = cover
                 this.score = Score.from10(imdbRating)
             }
@@ -260,7 +260,7 @@ class MovieBox : MainAPI() {
                 }
 
                 eps.forEach { ep ->
-                    episodes.add(newEpisode("$mainUrl/moviesDetail/$detailPath?sid=$dubSubjectId&se=$seasonNo&ep=$ep") {
+                    episodes.add(newEpisode("$mainUrl/id/detail/$detailPath?id=$dubSubjectId&se=$seasonNo&ep=$ep&type=/series/detail&lang=id") {
                         this.season = seasonNo
                         this.episode = ep
                         this.name = "Episode $ep"
@@ -281,7 +281,7 @@ class MovieBox : MainAPI() {
         val defaultSe = toInt(firstSeason?.get("se")) ?: 0
         val defaultEp = if ((toInt(firstSeason?.get("maxEp")) ?: 0) >= 1) 1 else 0
 
-        return newMovieLoadResponse(title, url, tvType, "$mainUrl/movies/$detailPath?id=$subjectId&type=/movie/detail&detailSe=$defaultSe&detailEp=$defaultEp&lang=en") {
+        return newMovieLoadResponse(title, url, tvType, "https://favmovie.xyz/spa/videoPlayPage/movies/$detailPath?id=$subjectId&type=/movie/detail&detailSe=$defaultSe&detailEp=$defaultEp&lang=id") {
             this.posterUrl = poster
             this.plot = plot
             this.tags = tags
@@ -356,7 +356,7 @@ class MovieBox : MainAPI() {
             }
 
             for ((curSe, curEp) in tryConfigs) {
-                val refererUrl = "https://h5.aoneroom.com/"
+                val refererUrl = "https://favmovie.xyz/"
                 val headers = buildMap {
                     put("Accept", "application/json")
                     put("User-Agent", USER_AGENT)
@@ -364,16 +364,25 @@ class MovieBox : MainAPI() {
                     put("X-Client-Token", clientTimeToken())
                     put("X-Request-Lang", "en")
                     put("Referer", refererUrl)
-                    put("Origin", "https://h5.aoneroom.com")
+                    put("Origin", "https://favmovie.xyz")
                     if (token.isNotBlank()) {
                         put("Authorization", "Bearer $token")
                     }
                 }
 
+                val spaReferer = if (curSe == "0" && curEp == "0") {
+                    "https://favmovie.xyz/spa/videoPlayPage/movies/$detailPath?id=$dubId&type=/movie/detail&lang=id"
+                } else {
+                    "https://favmovie.xyz/spa/videoPlayPage/movies/$detailPath?id=$dubId&type=/movie/detail&detailSe=$curSe&detailEp=$curEp&lang=id"
+                }
+                val playHeaders = headers + mapOf(
+                    "Referer" to spaReferer,
+                    "Origin" to "https://favmovie.xyz"
+                )
                 for (endpoint in endpoints) {
                     val playRaw = app.get(
                         "$apiBase$endpoint?subjectId=$dubId&se=$curSe&ep=$curEp&detailPath=$detailPath&streamSignType=0",
-                        headers = headers
+                        headers = playHeaders
                     ).text
 
                     val playRoot = tryParseJson<Map<String, Any?>>(playRaw) ?: continue
@@ -408,7 +417,7 @@ class MovieBox : MainAPI() {
 
                         callback(newExtractorLink(name, label, u) {
                             this.quality = q
-                            this.referer = refererUrl
+                            this.referer = spaReferer
                         })
                         found = true
 
