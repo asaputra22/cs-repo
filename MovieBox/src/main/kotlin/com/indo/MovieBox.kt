@@ -79,7 +79,7 @@ class MovieBox : MainAPI() {
             "X-Request-Lang" to "en",
             "X-Client-Token" to clientTimeToken()
         )
-        val resp = app.get("$apiBase/wefeed-h5api-bff/home?host=themoviebox.org", headers = headers, referer = "$mainUrl/")
+        val resp = app.get("$apiBase/wefeed-h5api-bff/home?host=netnaija.film", headers = headers, referer = "$mainUrl/")
         val xUser = resp.headers["x-user"] ?: ""
         val token = tryParseJson<Map<String, Any?>>(xUser)?.get("token")?.toString()
         if (!token.isNullOrBlank()) {
