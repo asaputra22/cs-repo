@@ -306,8 +306,8 @@ class MovieBox : MainAPI() {
     ): Boolean {
         val detailPath = detailPathFromUrl(data)
         val sid = Regex("[?&](sid|id)=([^&]+)").find(data)?.groupValues?.getOrNull(2)
-        var se = Regex("[?&](?:se|detailSe)=(\d+)").find(data)?.groupValues?.getOrNull(1) ?: "0"
-        var ep = Regex("[?&](?:ep|detailEp)=(\d+)").find(data)?.groupValues?.getOrNull(1) ?: "0"
+        var se = Regex("""[?&](?:se|detailSe)=(\d+)""").find(data)?.groupValues?.getOrNull(1) ?: "0"
+        var ep = Regex("""[?&](?:ep|detailEp)=(\d+)""").find(data)?.groupValues?.getOrNull(1) ?: "0"
 
         val detRaw = apiGetWithToken("/wefeed-h5api-bff/detail?detailPath=$detailPath")
         val detRoot = tryParseJson<Map<String, Any?>>(detRaw)
