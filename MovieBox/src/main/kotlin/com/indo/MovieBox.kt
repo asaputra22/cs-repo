@@ -1629,7 +1629,7 @@ internal object MovieboxPlayback {
                             }
 
                             override fun onResponse(call: Call, response: Response) {
-                                cont.resume(response) { _, value, _ -> value.close() }
+                                cont.resume(response) { _ -> response.close() }
                             }
                         }
                     )
