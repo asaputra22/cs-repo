@@ -1,0 +1,8 @@
+{
+  "name": "MovieBox",
+  "description": "MovieBox",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/asaputra22/cs-repo/builds/plugins.json"
+  ]
+}
